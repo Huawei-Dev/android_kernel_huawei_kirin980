@@ -323,128 +323,134 @@ void ion_flush_all_cpus_caches(void)
 }
 
 
-static int check_vaddr_bounds(struct mm_struct *mm,
-	unsigned long start, unsigned long length)
+/* Resolve a userspace range to an offset in the DMA-BUF held by the caller.
+ * The caller holds mm->mmap_sem for reading.
+ */
+static int check_vaddr_bounds(struct mm_struct *mm, struct dma_buf *buf,
+	unsigned long start, unsigned long length, unsigned long *buf_offset)
 {
-	struct vm_area_struct *vma = NULL;
+	struct vm_area_struct *vma;
+	unsigned long map_offset, delta;
 
-	if (start >= start + length) {
-		pr_err("%s,addr is overflow!\n", __func__);
+	if (start >= start + length ||
+	    !access_ok(VERIFY_WRITE, start, length) ||
+	    !PAGE_ALIGNED(start) || !PAGE_ALIGNED(length))
 		return -EINVAL;
-	}
-
-	if (!access_ok(VERIFY_WRITE, start, length)) {
-		pr_err("%s,addr can not access!\n", __func__);
-		return -EINVAL;
-	}
-
-	if (!PAGE_ALIGNED(start) || !PAGE_ALIGNED(length)) {
-		pr_err("%s,PAGE_ALIGNED!\n", __func__);
-		return -EINVAL;
-	}
 
 	vma = find_vma(mm, start);
-	if (!vma) {
-		pr_err("%s,vma is null!\n", __func__);
+	if (!vma || start < vma->vm_start || start + length > vma->vm_end)
 		return -EINVAL;
-	}
 
-	if (start + length > vma->vm_end) {
-		pr_err("%s,start + length > vma->vm_end(0x%lx)!\n",
-			__func__, vma->vm_end);
+	/* ION shared mappings retain the DMA-BUF file and page offset. */
+	if (vma->vm_file != buf->file || !(vma->vm_flags & VM_SHARED))
 		return -EINVAL;
-	}
+
+	if (vma->vm_pgoff > (buf->size >> PAGE_SHIFT))
+		return -EINVAL;
+
+	map_offset = vma->vm_pgoff << PAGE_SHIFT;
+	delta = start - vma->vm_start;
+	if (delta > buf->size - map_offset)
+		return -EINVAL;
+
+	map_offset += delta;
+	if (length > buf->size - map_offset)
+		return -EINVAL;
+
+	*buf_offset = map_offset;
 	return 0;
 }
 
-int ion_do_cache_op(int fd, unsigned long uaddr,
+static int ion_do_cache_op(struct dma_buf *buf, unsigned long offset,
 	unsigned long length, unsigned int cmd)
 {
-	int ret = 0;
-	unsigned long flags = 0;
-	struct dma_buf *buf = NULL;
-	struct ion_buffer *buffer = NULL;
+	struct ion_buffer *buffer = buf->priv;
+	void *base;
+	void *kaddr;
 
-	/* Get dma_buf by fd */
-	buf = dma_buf_get(fd);
-	if (IS_ERR(buf)) {
-		pr_err("%s get dma_buf by fd, error.\n", __func__);
-		return -EFAULT;
-	}
+	/* Do not establish CPU mappings of protected ION allocations. */
+	if (buffer->flags & ION_FLAG_SECURE_BUFFER)
+		return -EPERM;
 
-	/* Get dma_buf by fd */
-	if (!is_ion_dma_buf(buf)) {
-		dma_buf_put(buf);
-		pr_err("%s is not ion buffer.\n", __func__);
-		return -EFAULT;
-	}
-
-	/* Get flags from dma_buf.priv, which is ion_buffer */
-	buffer = (struct ion_buffer *)buf->priv;
-	flags = buffer->flags;
-
-	if (!ION_IS_CACHED(flags)) {
-		dma_buf_put(buf);
-		pr_err("%s ION is noncached!\n", __func__);
+	if (!ION_IS_CACHED(buffer->flags))
 		return 0;
-	}
 
-	switch (cmd) {
-	case ION_HISI_CLEAN_CACHES:
-		uaccess_ttbr0_enable();
-		__dma_map_area((void *)uaddr, length, DMA_BIDIRECTIONAL);
-		uaccess_ttbr0_disable();
-		break;
-
-	case ION_HISI_INV_CACHES:
-		uaccess_ttbr0_enable();
-		__dma_unmap_area((void *)uaddr, length, DMA_FROM_DEVICE);
-		uaccess_ttbr0_disable();
-		break;
-
-	default:
-		pr_info("%s: Invalidate CMD(0x%x)\n", __func__, cmd);
-		ret = -EINVAL;
-	}
-	dma_buf_put(buf);
-	return ret;
-}
-
-int hisi_ion_cache_operate(int fd, unsigned long uaddr,
-	unsigned long offset, unsigned long length, unsigned int cmd)
-{
-	int ret = 0;
-	struct mm_struct *mm = NULL;
-	unsigned long start = 0;
-
+	/* Retain the original large-range optimization after validation. */
 	if (length >= HISI_ION_FLUSH_ALL_CPUS_CACHES_THRESHOLD) {
 		ion_flush_all_cpus_caches();
 		return 0;
 	}
 
-	start = uaddr + offset;
-	if (uaddr > start) {
-		pr_err("%s:  overflow start:0x%lx!\n", __func__, start);
+	/* The ION map callback maps the entire allocation and takes a
+	 * reference on its kernel mapping. No user VA or PAN override is
+	 * required for cache maintenance.
+	 */
+	base = dma_buf_kmap(buf, 0);
+	if (IS_ERR(base))
+		return PTR_ERR(base);
+	if (!base)
+		return -ENOMEM;
+
+	kaddr = (char *)base + offset;
+	if (cmd == ION_HISI_CLEAN_CACHES)
+		__dma_map_area(kaddr, length, DMA_BIDIRECTIONAL);
+	else
+		__dma_unmap_area(kaddr, length, DMA_FROM_DEVICE);
+
+	dma_buf_kunmap(buf, 0, base);
+	return 0;
+}
+
+int hisi_ion_cache_operate(int fd, unsigned long uaddr,
+	unsigned long offset, unsigned long length, unsigned int cmd)
+{
+	struct dma_buf *buf;
+	struct mm_struct *mm;
+	unsigned long start, buf_offset;
+	int ret;
+
+	if (cmd != ION_HISI_CLEAN_CACHES && cmd != ION_HISI_INV_CACHES)
 		return -EINVAL;
+
+	start = uaddr + offset;
+	if (uaddr > start)
+		return -EINVAL;
+
+	buf = dma_buf_get(fd);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+
+	if (!is_ion_dma_buf(buf)) {
+		ret = -EINVAL;
+		goto out_put;
 	}
 
 	mm = get_task_mm(current);
 	if (!mm) {
-		pr_err("%s: Invalid thread: %d\n", __func__, fd);
-		return  -ENOMEM;
-	}
-	down_read(&mm->mmap_sem);
-	if (check_vaddr_bounds(mm, start, length)) {
-		pr_err("%s: invalid virt 0x%lx 0x%lx\n",
-			__func__, start, length);
-		up_read(&mm->mmap_sem);
-		mmput(mm);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out_put;
 	}
 
-	ret = ion_do_cache_op(fd, start, length, cmd);
+	down_read(&mm->mmap_sem);
+	ret = check_vaddr_bounds(mm, buf, start, length, &buf_offset);
 	up_read(&mm->mmap_sem);
 	mmput(mm);
+	if (ret) {
+		pr_err_ratelimited("%s: invalid ION range fd=%d len=%lu\n",
+			__func__, fd, length);
+		goto out_put;
+	}
+
+	/* The DMA-BUF reference keeps the backing pages alive even if the
+	 * userspace mapping is subsequently removed.
+	 */
+	ret = ion_do_cache_op(buf, buf_offset, length, cmd);
+	if (ret)
+		pr_err_ratelimited("%s: cache sync failed fd=%d ret=%d\n",
+			__func__, fd, ret);
+
+out_put:
+	dma_buf_put(buf);
 	return ret;
 }
 

@@ -337,7 +337,7 @@ int hicam_internal_local_sync(int fd, struct local_sync_format *fmt)
 	}
 
 	dma_buf_put(dmabuf);
-	return 0;
+	return rc;
 }
 
 void hicam_internal_dump_debug_info(struct device *dev)
