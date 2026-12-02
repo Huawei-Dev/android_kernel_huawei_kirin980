@@ -25701,7 +25701,7 @@
 			wakeup_hisiengine = "true";
 			tdm_support = "true";
 			mul_spk_set_angle = "true";
-			ec_num = [34 00];
+			ec_num = [32 00];
 			wakeup_uevent_enable = "true";
 			wakeup_state_change_enable = "false";
 		};
