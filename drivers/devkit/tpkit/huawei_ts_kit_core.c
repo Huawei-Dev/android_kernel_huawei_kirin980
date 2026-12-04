@@ -3237,6 +3237,7 @@ static int ts_kit_input_pen_device_register(struct input_dev *dev)
     }
 
     pen_dev->name = TS_PEN_DEV_NAME;
+    pen_dev->phys = "tpkit_pen/input0";
     g_ts_kit_platform_data.pen_dev = pen_dev;
 
     if (g_ts_kit_platform_data.chip_data && g_ts_kit_platform_data.chip_data->ops && g_ts_kit_platform_data.chip_data->ops->chip_input_pen_config) {

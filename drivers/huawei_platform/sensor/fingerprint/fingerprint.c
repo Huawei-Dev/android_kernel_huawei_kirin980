@@ -2110,6 +2110,7 @@ static int fingerprint_device_create(struct fp_data *fp, struct device *dev)
 	}
 
 	fp->input_dev->name = "fingerprint";
+	fp->input_dev->phys = "fingerprint/input0";
 
 	return FP_RETURN_SUCCESS;
 }

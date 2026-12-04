@@ -109,6 +109,7 @@ static int soundtrigger_input_init(struct device *dev)
 	}
 
 	soundtrigger_input_dev->name = "soundtrigger_input_dev";
+	soundtrigger_input_dev->phys = "soundtrigger/input0";
 
 	soundtrigger_input_dev->evbit[0] = BIT_MASK(EV_KEY);
 	soundtrigger_input_dev->keybit[BIT_WORD(KEY_F14)] |= BIT_MASK(KEY_F14);

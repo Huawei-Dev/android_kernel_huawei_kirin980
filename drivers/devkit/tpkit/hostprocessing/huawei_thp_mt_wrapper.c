@@ -955,6 +955,7 @@ static int thp_input_pen_device_register(void)
 	}
 
 	pen_dev->name = TS_PEN_DEV_NAME;
+	pen_dev->phys = "thp_pen/input0";
 	g_thp_mt_wrapper->pen_dev = pen_dev;
 	pen_config = &g_thp_mt_wrapper->input_pen_dev_config;
 	rc = thp_parse_pen_input_config(pen_config);
