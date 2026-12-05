@@ -206,6 +206,8 @@ static enum power_supply_property hisi_usb_props[] = {
 static enum power_supply_property hisi_ac_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
 };
 
 static enum power_supply_property hisi_wireless_props[] = {
@@ -1325,6 +1327,7 @@ static void hisi_bci_battery_work(struct work_struct *work)
 	}
 }
 
+#define MILLI_TO_MICRO    (1000)
 static int hisi_ac_get_property(struct power_supply *psy,
 				enum power_supply_property psp,
 				union power_supply_propval *val)
@@ -1345,6 +1348,20 @@ static int hisi_ac_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
 		val->intval = di->power_supply_status;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		val->intval = 0;
+#ifdef CONFIG_HUAWEI_CHARGER
+		if (di->ac_online && CHARGER_TYPE_WIRELESS != charge_get_charger_type())
+			val->intval = max_t(int, 0, get_charger_vbus_vol()) * MILLI_TO_MICRO;
+#endif
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		val->intval = 0;
+#ifdef CONFIG_HUAWEI_CHARGER_AP
+		if (di->ac_online && CHARGER_TYPE_WIRELESS != charge_get_charger_type())
+			val->intval = max_t(int, 0, charge_get_charger_iinlim_regval()) * MILLI_TO_MICRO;
+#endif
 		break;
 	default:
 		return -EINVAL;
@@ -1377,7 +1394,6 @@ static int hisi_wireless_get_property(struct power_supply *psy,
 }
 
 
-#define MILLI_TO_MICRO    (1000)
 static int hisi_usb_get_property(struct power_supply *psy,
 				 enum power_supply_property psp,
 				 union power_supply_propval *val)
